@@ -187,7 +187,9 @@ func TestTTLPrecision(t *testing.T) {
 		ttl  time.Duration
 		want any
 	}{
-		{0, nil}, {time.Nanosecond, int64(1)}, {time.Microsecond, int64(1)},
+		{0, nil},
+		{time.Nanosecond, int64(1)},
+		{time.Microsecond, int64(1)},
 		{time.Microsecond + time.Nanosecond, int64(2)},
 		{time.Duration(math.MaxInt64), int64(math.MaxInt64/time.Microsecond) + 1},
 	} {
@@ -205,8 +207,11 @@ func TestIncrement(t *testing.T) {
 		delta int64
 		want  int64
 	}{
-		{"new", 3, 3}, {"new", -5, -2}, {"zero", 0, 0},
-		{"max", math.MaxInt64, math.MaxInt64}, {"min", math.MinInt64, math.MinInt64},
+		{"new", 3, 3},
+		{"new", -5, -2},
+		{"zero", 0, 0},
+		{"max", math.MaxInt64, math.MaxInt64},
+		{"min", math.MinInt64, math.MinInt64},
 	} {
 		got, err := c.Increment(ctx, tc.key, tc.delta)
 		must(t, err)
@@ -234,8 +239,13 @@ func TestIncrement(t *testing.T) {
 		value string
 		delta int64
 	}{
-		{"", 1}, {"1.5", 1}, {" 1", 1}, {"1x", 1}, {"0xff", 1},
-		{"9223372036854775808", 0}, {"9223372036854775807", 1},
+		{"", 1},
+		{"1.5", 1},
+		{" 1", 1},
+		{"1x", 1},
+		{"0xff", 1},
+		{"9223372036854775808", 0},
+		{"9223372036854775807", 1},
 		{"-9223372036854775808", -1},
 	} {
 		must(t, c.Set(ctx, "invalid", tc.value, time.Hour))
@@ -363,7 +373,7 @@ func TestContextAndDatabaseErrors(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	for name, operation := range operations {
-		t.Run("cancelled/"+name, func(t *testing.T) {
+		t.Run("canceled/"+name, func(t *testing.T) {
 			wantError(t, operation(ctx), context.Canceled)
 		})
 	}
