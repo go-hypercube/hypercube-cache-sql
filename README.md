@@ -168,3 +168,5 @@ go test -race -count=1 -timeout=5m -v ./...
 ```
 
 Live suites use unique namespaces or resource names and bounded contexts. Cleanup removes only test-owned resources; shared adapter schema tables remain. To check repeatability, run the same command with `-count=2`. Container checks require Docker-capable execution or GitHub Actions.
+
+Shared application cache and queue are optional. Injected resources remain caller-owned. This cache uses its own SQL connection; the application can omit shared SQL and queue. Application shutdown leaves the pool open.
