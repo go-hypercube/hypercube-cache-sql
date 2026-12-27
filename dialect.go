@@ -20,9 +20,6 @@ const (
 )
 
 var (
-	// ErrNilDatabase is returned by New when db is nil.
-	ErrNilDatabase = errors.New("sql cache: database is required")
-
 	// ErrUnsupportedDialect is returned by New for an unknown dialect.
 	ErrUnsupportedDialect = errors.New("sql cache: unsupported dialect")
 

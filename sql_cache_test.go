@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/database"
+
 	"github.com/go-hypercube/go-hypercube/cache"
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -82,7 +84,7 @@ func forceExpired(t *testing.T, c *Cache, key string) {
 
 func TestNewAndMigrate(t *testing.T) {
 	_, err := New(nil, SQLite)
-	wantError(t, err, ErrNilDatabase)
+	wantError(t, err, database.ErrDatabaseRequired)
 	c, db := testCache(t)
 	must(t, c.Migrate(t.Context()))
 	_, err = New(db, Dialect("oracle"))
