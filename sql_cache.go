@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/database"
+
 	"github.com/go-hypercube/go-hypercube/cache"
 )
 
@@ -43,7 +45,7 @@ var _ cache.Cache = (*Cache)(nil)
 // migrate the schema, start goroutines, or take ownership of db.
 func New(db *sql.DB, dialect Dialect, options ...Option) (*Cache, error) {
 	if db == nil {
-		return nil, ErrNilDatabase
+		return nil, fmt.Errorf("hypercube-cache-sql: %w", database.ErrDatabaseRequired)
 	}
 	switch dialect {
 	case PostgreSQL, MySQL, SQLite:
