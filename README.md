@@ -19,9 +19,9 @@ go get github.com/go-hypercube/hypercube-cache-sql
 
 | Dialect | Requirement |
 | --- | --- |
-| `sqlcache.PostgreSQL` | PostgreSQL 9.5+ |
-| `sqlcache.MySQL` | MySQL 8.0+ with InnoDB |
-| `sqlcache.SQLite` | SQLite 3.35+ (`UPDATE RETURNING`) |
+| `database.Postgres` | PostgreSQL 9.5+ |
+| `database.MySQL` | MySQL 8.0+ with InnoDB |
+| `database.SQLite` | SQLite 3.35+ (`UPDATE RETURNING`) |
 
 The application registers its own `database/sql` driver. This package has no
 production dependency on a SQL driver; SQLite is used by its tests only.
@@ -30,6 +30,7 @@ production dependency on a SQL driver; SQLite is used by its tests only.
 
 ```go
 import (
+    "github.com/go-hypercube/go-hypercube/database"
     "context"
     "database/sql"
     "time"
@@ -39,7 +40,7 @@ import (
 
 // db is your application's existing *sql.DB, with its driver registered.
 func createCache(ctx context.Context, db *sql.DB) (*sqlcache.Cache, error) {
-    store, err := sqlcache.New(db, sqlcache.PostgreSQL,
+    store, err := sqlcache.New(db, database.Postgres,
         sqlcache.WithStorageNamespace("myapp"),
     )
     if err != nil {

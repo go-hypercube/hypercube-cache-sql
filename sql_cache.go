@@ -35,7 +35,7 @@ func WithStorageNamespace(namespace string) Option {
 // concurrent use, including across processes. Use New and Migrate before use.
 type Cache struct {
 	db           *sql.DB
-	dialect      Dialect
+	dialect      database.Dialect
 	storageScope string
 }
 
@@ -43,15 +43,14 @@ var _ cache.Cache = (*Cache)(nil)
 
 // New validates configuration without contacting the database. It does not
 // migrate the schema, start goroutines, or take ownership of db.
-func New(db *sql.DB, dialect Dialect, options ...Option) (*Cache, error) {
+func New(db *sql.DB, dialect database.Dialect, options ...Option) (*Cache, error) {
 	if db == nil {
 		return nil, fmt.Errorf("hypercube-cache-sql: %w", database.ErrDatabaseRequired)
 	}
-	switch dialect {
-	case PostgreSQL, MySQL, SQLite:
-	default:
-		return nil, fmt.Errorf("%w %q", ErrUnsupportedDialect, dialect)
+	if err := dialect.Validate(); err != nil {
+		return nil, fmt.Errorf("sql cache: dialect: %w", err)
 	}
+
 	c := &Cache{db: db, dialect: dialect, storageScope: hashKey(DefaultStorageNamespace)}
 	for _, option := range options {
 		if option != nil {
@@ -65,9 +64,9 @@ func New(db *sql.DB, dialect Dialect, options ...Option) (*Cache, error) {
 func (c *Cache) Get(ctx context.Context, key string) (string, error) {
 	query := `SELECT cache_value FROM hypercube_cache_entries
 		WHERE storage_scope = ? AND cache_key = ?
-		AND (expires_at_us IS NULL OR expires_at_us > ` + c.dialect.nowMicros() + `)`
+		AND (expires_at_us IS NULL OR expires_at_us > ` + c.dialect.NowMicros() + `)`
 	var value []byte
-	err := c.db.QueryRowContext(ctx, c.dialect.bind(query), c.storageScope, hashKey(key)).Scan(&value)
+	err := c.db.QueryRowContext(ctx, c.dialect.Bind(query), c.storageScope, hashKey(key)).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", cache.ErrNotFound
 	}
@@ -84,13 +83,13 @@ func (c *Cache) Set(ctx context.Context, key, value string, ttl time.Duration) e
 	}
 	// Compute expiration on the server in the write statement, avoiding clock
 	// skew between application instances. NULL represents no expiration.
-	expiration := c.dialect.nowMicros() + ` + ?`
-	query := c.dialect.upsert(true, expiration)
+	expiration := c.dialect.NowMicros() + ` + ?`
+	query := upsert(c.dialect, true, expiration)
 	args := []any{c.storageScope, hashKey(key), []byte(value), ttlArgument(ttl)}
-	if c.dialect == MySQL {
+	if c.dialect == database.MySQL {
 		args = append(args, []byte(value), ttlArgument(ttl))
 	}
-	if _, err := c.db.ExecContext(ctx, c.dialect.bind(query), args...); err != nil {
+	if _, err := c.db.ExecContext(ctx, c.dialect.Bind(query), args...); err != nil {
 		return fmt.Errorf("sql cache: set: %w", err)
 	}
 	return nil
@@ -99,7 +98,7 @@ func (c *Cache) Set(ctx context.Context, key, value string, ttl time.Duration) e
 // Delete removes a key, including an expired key. Missing keys are harmless.
 func (c *Cache) Delete(ctx context.Context, key string) error {
 	query := `DELETE FROM hypercube_cache_entries WHERE storage_scope = ? AND cache_key = ?`
-	if _, err := c.db.ExecContext(ctx, c.dialect.bind(query), c.storageScope, hashKey(key)); err != nil {
+	if _, err := c.db.ExecContext(ctx, c.dialect.Bind(query), c.storageScope, hashKey(key)); err != nil {
 		return fmt.Errorf("sql cache: delete: %w", err)
 	}
 	return nil
@@ -108,9 +107,9 @@ func (c *Cache) Delete(ctx context.Context, key string) error {
 // Has reports whether a key exists and is unexpired.
 func (c *Cache) Has(ctx context.Context, key string) (bool, error) {
 	query := `SELECT 1 FROM hypercube_cache_entries WHERE storage_scope = ? AND cache_key = ?
-		AND (expires_at_us IS NULL OR expires_at_us > ` + c.dialect.nowMicros() + `)`
+		AND (expires_at_us IS NULL OR expires_at_us > ` + c.dialect.NowMicros() + `)`
 	var found int
-	err := c.db.QueryRowContext(ctx, c.dialect.bind(query), c.storageScope, hashKey(key)).Scan(&found)
+	err := c.db.QueryRowContext(ctx, c.dialect.Bind(query), c.storageScope, hashKey(key)).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -130,7 +129,7 @@ func (c *Cache) Increment(ctx context.Context, key string, delta int64) (int64, 
 	}
 	defer rollback(tx)
 	keyHash := hashKey(key)
-	_, err = tx.ExecContext(ctx, c.dialect.bind(c.dialect.upsert(false, "?")),
+	_, err = tx.ExecContext(ctx, c.dialect.Bind(upsert(c.dialect, false, "?")),
 		c.storageScope, keyHash, []byte("0"), nil)
 	if err != nil {
 		return 0, fmt.Errorf("sql cache: lock increment: %w", err)
@@ -139,9 +138,9 @@ func (c *Cache) Increment(ctx context.Context, key string, delta int64) (int64, 
 	var value []byte
 	var expiresAt sql.NullInt64
 	var now int64
-	query := `SELECT cache_value, expires_at_us, ` + c.dialect.nowMicros() + `
+	query := `SELECT cache_value, expires_at_us, ` + c.dialect.NowMicros() + `
 		FROM hypercube_cache_entries WHERE storage_scope = ? AND cache_key = ?`
-	if err := tx.QueryRowContext(ctx, c.dialect.bind(query), c.storageScope, keyHash).
+	if err := tx.QueryRowContext(ctx, c.dialect.Bind(query), c.storageScope, keyHash).
 		Scan(&value, &expiresAt, &now); err != nil {
 		return 0, fmt.Errorf("sql cache: read increment: %w", err)
 	}
@@ -160,7 +159,7 @@ func (c *Cache) Increment(ctx context.Context, key string, delta int64) (int64, 
 	result := current + delta
 	query = `UPDATE hypercube_cache_entries SET cache_value = ?, expires_at_us = ?
 		WHERE storage_scope = ? AND cache_key = ?`
-	if _, err := tx.ExecContext(ctx, c.dialect.bind(query), []byte(strconv.FormatInt(result, 10)),
+	if _, err := tx.ExecContext(ctx, c.dialect.Bind(query), []byte(strconv.FormatInt(result, 10)),
 		expiresAt, c.storageScope, keyHash); err != nil {
 		return 0, fmt.Errorf("sql cache: write increment: %w", err)
 	}
@@ -176,15 +175,15 @@ func (c *Cache) Expire(ctx context.Context, key string, ttl time.Duration) error
 	if ttl < 0 {
 		return cache.ErrInvalidTTL
 	}
-	if c.dialect != SQLite {
+	if c.dialect != database.SQLite {
 		return c.expireLocked(ctx, key, ttl)
 	}
 	query := `UPDATE hypercube_cache_entries
-		SET expires_at_us = ` + c.dialect.nowMicros() + ` + ?
+		SET expires_at_us = ` + c.dialect.NowMicros() + ` + ?
 		WHERE storage_scope = ? AND cache_key = ?
-		AND (expires_at_us IS NULL OR expires_at_us > ` + c.dialect.nowMicros() + `) RETURNING 1`
+		AND (expires_at_us IS NULL OR expires_at_us > ` + c.dialect.NowMicros() + `) RETURNING 1`
 	var found int
-	err := c.db.QueryRowContext(ctx, c.dialect.bind(query), ttlArgument(ttl),
+	err := c.db.QueryRowContext(ctx, c.dialect.Bind(query), ttlArgument(ttl),
 		c.storageScope, hashKey(key)).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return cache.ErrNotFound
@@ -207,7 +206,7 @@ func (c *Cache) expireLocked(ctx context.Context, key string, ttl time.Duration)
 	var expiresAt sql.NullInt64
 	query := `SELECT expires_at_us FROM hypercube_cache_entries
 		WHERE storage_scope = ? AND cache_key = ? FOR UPDATE`
-	err = tx.QueryRowContext(ctx, c.dialect.bind(query), c.storageScope, keyHash).Scan(&expiresAt)
+	err = tx.QueryRowContext(ctx, c.dialect.Bind(query), c.storageScope, keyHash).Scan(&expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return cache.ErrNotFound
 	}
@@ -217,16 +216,16 @@ func (c *Cache) expireLocked(ctx context.Context, key string, ttl time.Duration)
 	// Read time after acquiring the lock, so lock waits cannot revive a key
 	// whose previous TTL elapsed while this operation was blocked.
 	var now int64
-	if err := tx.QueryRowContext(ctx, `SELECT `+c.dialect.nowMicros()).Scan(&now); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT `+c.dialect.NowMicros()).Scan(&now); err != nil {
 		return fmt.Errorf("sql cache: read expiry clock: %w", err)
 	}
 	if expiresAt.Valid && expiresAt.Int64 <= now {
 		return cache.ErrNotFound
 	}
 	query = `UPDATE hypercube_cache_entries
-		SET expires_at_us = ` + c.dialect.nowMicros() + ` + ?
+		SET expires_at_us = ` + c.dialect.NowMicros() + ` + ?
 		WHERE storage_scope = ? AND cache_key = ?`
-	if _, err := tx.ExecContext(ctx, c.dialect.bind(query), ttlArgument(ttl), c.storageScope, keyHash); err != nil {
+	if _, err := tx.ExecContext(ctx, c.dialect.Bind(query), ttlArgument(ttl), c.storageScope, keyHash); err != nil {
 		return fmt.Errorf("sql cache: expire: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -239,8 +238,8 @@ func (c *Cache) expireLocked(ctx context.Context, key string, ttl time.Duration)
 // treat them as misses. Call this periodically using the application's scheduler.
 func (c *Cache) DeleteExpired(ctx context.Context) (int64, error) {
 	query := `DELETE FROM hypercube_cache_entries WHERE storage_scope = ?
-		AND expires_at_us <= ` + c.dialect.nowMicros()
-	result, err := c.db.ExecContext(ctx, c.dialect.bind(query), c.storageScope)
+		AND expires_at_us <= ` + c.dialect.NowMicros()
+	result, err := c.db.ExecContext(ctx, c.dialect.Bind(query), c.storageScope)
 	if err != nil {
 		return 0, fmt.Errorf("sql cache: delete expired: %w", err)
 	}
