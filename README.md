@@ -61,7 +61,6 @@ Pass the resulting store into the framework's existing application options:
 
 ```go
 application, err := app.New(&app.Options{
-    Config:   cfg,
     Database: db,
     Cache:    store,
     Queue:    q,
