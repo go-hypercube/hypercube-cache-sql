@@ -32,7 +32,7 @@ func openDatabase(t *testing.T, path string) *sql.DB {
 
 func newCache(t *testing.T, db *sql.DB, options ...Option) *Cache {
 	t.Helper()
-	c, err := New(db, SQLite, options...)
+	c, err := New(db, database.SQLite, options...)
 	must(t, err)
 	must(t, c.Migrate(t.Context()))
 	return c
@@ -83,19 +83,19 @@ func forceExpired(t *testing.T, c *Cache, key string) {
 }
 
 func TestNewAndMigrate(t *testing.T) {
-	_, err := New(nil, SQLite)
+	_, err := New(nil, database.SQLite)
 	wantError(t, err, database.ErrDatabaseRequired)
 	c, db := testCache(t)
 	must(t, c.Migrate(t.Context()))
-	_, err = New(db, Dialect("oracle"))
-	wantError(t, err, ErrUnsupportedDialect)
-	for _, dialect := range []Dialect{PostgreSQL, MySQL, SQLite} {
+	_, err = New(db, database.Dialect("oracle"))
+	wantError(t, err, database.ErrUnsupportedDialect)
+	for _, dialect := range []database.Dialect{database.Postgres, database.MySQL, database.SQLite} {
 		// Construction validates configuration without issuing SQL.
 		_, err := New(db, dialect, nil)
 		must(t, err)
 	}
 	must(t, db.Close())
-	_, err = New(db, SQLite)
+	_, err = New(db, database.SQLite)
 	must(t, err)
 	if err := c.Migrate(t.Context()); err == nil {
 		t.Fatal("migration on a closed database succeeded")
@@ -177,7 +177,7 @@ func TestTTLSemantics(t *testing.T) {
 
 	// The clock comes from SQL, and even maximum durations stay representable.
 	var before int64
-	must(t, c.db.QueryRowContext(ctx, `SELECT `+c.dialect.nowMicros()).Scan(&before))
+	must(t, c.db.QueryRowContext(ctx, `SELECT `+c.dialect.NowMicros()).Scan(&before))
 	must(t, c.Set(ctx, "maximum", "value", time.Duration(math.MaxInt64)))
 	if got := expiry(t, c, "maximum"); !got.Valid || got.Int64 < before+int64(math.MaxInt64/time.Microsecond) {
 		t.Fatalf("maximum TTL deadline = %v", got)
@@ -397,7 +397,7 @@ func ExampleNew() {
 	}
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
-	c, err := New(db, SQLite)
+	c, err := New(db, database.SQLite)
 	if err != nil {
 		panic(err)
 	}

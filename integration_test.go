@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/database"
+
 	"github.com/go-hypercube/go-hypercube/cache"
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -18,9 +20,9 @@ import (
 func TestLiveCache(t *testing.T) {
 	for _, tc := range []struct {
 		env, driver string
-		dialect     Dialect
+		dialect     database.Dialect
 	}{
-		{"POSTGRES_DSN", "pgx", PostgreSQL}, {"MYSQL_DSN", "mysql", MySQL},
+		{"POSTGRES_DSN", "pgx", database.Postgres}, {"MYSQL_DSN", "mysql", database.MySQL},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
 			dsn := os.Getenv(tc.env)
@@ -47,7 +49,7 @@ func openLiveDB(t *testing.T, driver, dsn string) *sql.DB {
 }
 
 // liveCacheContract exercises the cache contract against a real SQL backend.
-func liveCacheContract(t *testing.T, driver, dsn string, dialect Dialect) {
+func liveCacheContract(t *testing.T, driver, dsn string, dialect database.Dialect) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -95,7 +97,7 @@ func liveCacheContract(t *testing.T, driver, dsn string, dialect Dialect) {
 	liveMust(t, c.Expire(ctx, key, 0))
 	liveMust(t, c.Expire(ctx, key, 0)) // Already persistent is still success.
 	var ttl sql.NullInt64
-	liveMust(t, firstDB.QueryRowContext(ctx, dialect.bind("SELECT expires_at_us FROM hypercube_cache_entries WHERE storage_scope=? AND cache_key=?"), c.storageScope, hashKey(key)).Scan(&ttl))
+	liveMust(t, firstDB.QueryRowContext(ctx, dialect.Bind("SELECT expires_at_us FROM hypercube_cache_entries WHERE storage_scope=? AND cache_key=?"), c.storageScope, hashKey(key)).Scan(&ttl))
 	if ttl.Valid {
 		t.Fatal("zero TTL did not persist")
 	}
@@ -202,9 +204,9 @@ func liveError(t *testing.T, err, want error) {
 func TestLiveCacheLocking(t *testing.T) {
 	for _, tc := range []struct {
 		env, driver string
-		dialect     Dialect
+		dialect     database.Dialect
 	}{
-		{"POSTGRES_DSN", "pgx", PostgreSQL}, {"MYSQL_DSN", "mysql", MySQL},
+		{"POSTGRES_DSN", "pgx", database.Postgres}, {"MYSQL_DSN", "mysql", database.MySQL},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
 			dsn := os.Getenv(tc.env)
@@ -223,11 +225,11 @@ func TestLiveCacheLocking(t *testing.T) {
 			t.Cleanup(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				_, err := db.ExecContext(ctx, tc.dialect.bind("DELETE FROM hypercube_cache_entries WHERE storage_scope=?"), c.storageScope)
+				_, err := db.ExecContext(ctx, tc.dialect.Bind("DELETE FROM hypercube_cache_entries WHERE storage_scope=?"), c.storageScope)
 				liveMust(t, err)
 			})
 			// MySQL must use the session time zone correctly when computing Unix time.
-			if tc.dialect == MySQL {
+			if tc.dialect == database.MySQL {
 				db.SetMaxOpenConns(1)
 				_, err := db.ExecContext(ctx, "SET time_zone = '+03:00'")
 				liveMust(t, err)
@@ -235,14 +237,14 @@ func TestLiveCacheLocking(t *testing.T) {
 			before := time.Now()
 			liveMust(t, c.Set(ctx, "locked", "5", time.Hour))
 			var deadline int64
-			liveMust(t, db.QueryRowContext(ctx, tc.dialect.bind("SELECT expires_at_us FROM hypercube_cache_entries WHERE storage_scope=? AND cache_key=?"), c.storageScope, hashKey("locked")).Scan(&deadline))
+			liveMust(t, db.QueryRowContext(ctx, tc.dialect.Bind("SELECT expires_at_us FROM hypercube_cache_entries WHERE storage_scope=? AND cache_key=?"), c.storageScope, hashKey("locked")).Scan(&deadline))
 			if delta := time.UnixMicro(deadline).Sub(before.Add(time.Hour)); delta < -5*time.Second || delta > 5*time.Second {
 				t.Fatalf("server expiry clock drift = %v", delta)
 			}
 			tx, err := db.BeginTx(ctx, nil)
 			liveMust(t, err)
 			defer rollback(tx)
-			_, err = tx.ExecContext(ctx, tc.dialect.bind("UPDATE hypercube_cache_entries SET expires_at_us=0 WHERE storage_scope=? AND cache_key=?"), c.storageScope, hashKey("locked"))
+			_, err = tx.ExecContext(ctx, tc.dialect.Bind("UPDATE hypercube_cache_entries SET expires_at_us=0 WHERE storage_scope=? AND cache_key=?"), c.storageScope, hashKey("locked"))
 			liveMust(t, err)
 			result := make(chan error, 1)
 			go func() { result <- peer.Expire(ctx, "locked", time.Hour) }()
@@ -270,7 +272,7 @@ func TestLiveCacheLocking(t *testing.T) {
 				liveMust(t, isolated.Delete(ctx, "expired"))
 			})
 			for _, scope := range []string{c.storageScope, isolated.storageScope} {
-				_, err := db.ExecContext(ctx, tc.dialect.bind("UPDATE hypercube_cache_entries SET expires_at_us=0 WHERE storage_scope=?"), scope)
+				_, err := db.ExecContext(ctx, tc.dialect.Bind("UPDATE hypercube_cache_entries SET expires_at_us=0 WHERE storage_scope=?"), scope)
 				liveMust(t, err)
 			}
 			n, err = c.DeleteExpired(ctx)
