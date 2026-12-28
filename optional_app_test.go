@@ -6,15 +6,12 @@ import (
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/app"
-	"github.com/go-hypercube/go-hypercube/config"
 )
 
 // TestIndependentSQLCache keeps its own connection while the host omits shared SQL and queue.
 func TestIndependentSQLCache(t *testing.T) {
 	c, db := testCache(t)
-	cfg, err := config.NewEnvConfigFromString("")
-	must(t, err)
-	a, err := app.New(&app.Options{Config: cfg, Logger: slog.Default(), Cache: c})
+	a, err := app.New(&app.Options{Logger: slog.Default(), Cache: c})
 	must(t, err)
 	if a.DB() != nil || a.Sessions() == nil {
 		t.Fatal("unexpected shared providers")
