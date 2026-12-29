@@ -61,8 +61,8 @@ func (c *Cache) Lock(ctx context.Context, key string, ttl time.Duration) (cache.
 	if expiry > now {
 		return nil, cache.ErrLockHeld
 	}
-	query = `UPDATE hypercube_cache_locks SET owner=?,expires_at_us=? WHERE storage_scope=? AND lock_key=?`
-	if _, err := tx.ExecContext(ctx, c.dialect.Bind(query), l.owner, now+ttlArgument(ttl).(int64), c.storageScope, l.key); err != nil {
+	query = `UPDATE hypercube_cache_locks SET owner=?,expires_at_us=` + c.dialect.NowMicros() + ` + ? WHERE storage_scope=? AND lock_key=?`
+	if _, err := tx.ExecContext(ctx, c.dialect.Bind(query), l.owner, ttlArgument(ttl), c.storageScope, l.key); err != nil {
 		return nil, fmt.Errorf("sql cache: acquire ownership: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -154,15 +154,41 @@ func (l *sqlLock) mutate(ctx context.Context, ttl time.Duration, release bool) e
 	if owner != l.owner || expiry <= now {
 		return cache.ErrLockLost
 	}
-	deadline := int64(0)
+	// Recheck live ownership in the backend write itself: an application pause
+	// after readLocked must neither revive expiry nor release expired ownership.
+	expiration := "0"
+	args := []any{owner}
 	if release {
-		owner = ""
+		args[0] = ""
 	} else {
-		deadline = now + ttlArgument(ttl).(int64)
+		expiration = c.dialect.NowMicros() + ` + ?`
+		args = append(args, ttlArgument(ttl))
 	}
-	query = `UPDATE hypercube_cache_locks SET owner=?,expires_at_us=? WHERE storage_scope=? AND lock_key=?`
-	if _, err := tx.ExecContext(ctx, c.dialect.Bind(query), owner, deadline, c.storageScope, l.key); err != nil {
+	query = `UPDATE hypercube_cache_locks SET owner=?,expires_at_us=` + expiration + `
+ WHERE storage_scope=? AND lock_key=? AND owner=? AND expires_at_us > ` + c.dialect.NowMicros()
+	args = append(args, c.storageScope, l.key, l.owner)
+	result, err := tx.ExecContext(ctx, c.dialect.Bind(query), args...)
+	if err != nil {
 		return fmt.Errorf("sql cache: mutate lock: %w", err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("sql cache: count lock mutation: %w", err)
+	}
+	if count == 0 {
+		if release {
+			return cache.ErrLockLost
+		}
+		// MySQL may report zero for a matched renewal that changes no value.
+		// Under this transaction's write lock, only an unchanged live owner can
+		// distinguish that case from the conditional write rejecting expiry.
+		current, expires, appliedNow, err := l.readLocked(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if current != l.owner || expires <= appliedNow {
+			return cache.ErrLockLost
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("sql cache: commit lock mutation: %w", err)
