@@ -16,11 +16,12 @@ func migrationStatements(d database.Dialect) []string {
 	switch d {
 	case database.MySQL:
 		return []string{`CREATE TABLE IF NOT EXISTS hypercube_cache_entries (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
 			storage_scope CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
 			cache_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
 			cache_value LONGBLOB NOT NULL,
 			expires_at_us BIGINT NULL,
-			PRIMARY KEY (storage_scope, cache_key),
+			UNIQUE (storage_scope, cache_key),
 			INDEX hypercube_cache_expiry_idx (storage_scope, expires_at_us)
 		) ENGINE=InnoDB`}
 	default:
@@ -30,12 +31,13 @@ func migrationStatements(d database.Dialect) []string {
 		}
 		return []string{
 			fmt.Sprintf(`CREATE TABLE IF NOT EXISTS hypercube_cache_entries (
+ id %s,
 				storage_scope VARCHAR(64) NOT NULL,
 				cache_key VARCHAR(64) NOT NULL,
 				cache_value %s NOT NULL,
 				expires_at_us BIGINT NULL,
-				PRIMARY KEY (storage_scope, cache_key)
-			)`, valueType),
+				UNIQUE (storage_scope, cache_key)
+			)`, generatedPrimaryKey(d), valueType),
 			`CREATE INDEX IF NOT EXISTS hypercube_cache_expiry_idx
 				ON hypercube_cache_entries (storage_scope, expires_at_us)`,
 		}

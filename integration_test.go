@@ -58,6 +58,7 @@ func liveCacheContract(t *testing.T, driver, dsn string, dialect database.Dialec
 	c, err := New(firstDB, dialect, WithStorageNamespace(namespace))
 	liveMust(t, err)
 	liveMust(t, c.Migrate(ctx))
+	assertNumericPrimaryKeys(t, firstDB, dialect, "hypercube_cache_entries")
 	liveMust(t, c.Migrate(ctx))
 	peer, err := New(secondDB, dialect, WithStorageNamespace(namespace))
 	liveMust(t, err)
