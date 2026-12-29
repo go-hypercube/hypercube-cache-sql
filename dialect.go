@@ -47,7 +47,7 @@ func migrationStatements(d database.Dialect) []string {
 // Migrate creates the cache table and expiry index. It is idempotent and should
 // run during deployment or startup before cache operations begin.
 func (c *Cache) Migrate(ctx context.Context) error {
-	for _, statement := range migrationStatements(c.dialect) {
+	for _, statement := range append(migrationStatements(c.dialect), lockMigration(c.dialect)) {
 		if _, err := c.db.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("sql cache: migrate: %w", err)
 		}
