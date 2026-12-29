@@ -260,3 +260,38 @@ func TestLiveLockAcquisitionWait(t *testing.T) {
 		})
 	}
 }
+
+// TestLockCanceledHandleWait returns while a renewal is waiting for a SQL writer.
+func TestLockCanceledHandleWait(t *testing.T) {
+	c, _ := testCache(t)
+	l, err := c.Lock(t.Context(), "key", time.Minute)
+	must(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, nil)
+	must(t, err)
+	_, err = tx.ExecContext(ctx, `UPDATE hypercube_cache_locks SET lock_key=lock_key`)
+	must(t, err)
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = l.Renew(ctx, time.Minute) })
+	defer func() { cancel(); _ = tx.Rollback(); wg.Wait() }()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for c.db.Stats().InUse < 2 {
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	done := make(chan error, 1)
+	wg.Go(func() { done <- l.Release(canceled) })
+	select {
+	case err := <-done:
+		wantError(t, err, context.Canceled)
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("canceled release waited behind SQL renewal")
+	}
+}

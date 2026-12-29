@@ -2,6 +2,7 @@ package sqlcache
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -57,6 +58,10 @@ func actorResult(err error) string {
 func TestLiveLockActor(t *testing.T) {
 	if os.Getenv("HC_LOCK_ACTOR") != "1" {
 		t.Skip("process actor")
+	}
+	if os.Getenv("HC_LOCK_FAIL_ACTOR") == "1" {
+		t.Error("injected child test failure")
+		return
 	}
 	store := processCache(t)
 	locks := make(map[string]cache.Lock)
@@ -175,6 +180,12 @@ type lockActor struct {
 	input io.WriteCloser
 	// output reads framed replies.
 	output *json.Decoder
+	// stdout retains the pipe for draining the test runner's final output.
+	stdout io.ReadCloser
+	// stderr names the test-owned diagnostics file.
+	stderr string
+	// test reports race output even for intentionally killed crash actors.
+	test *testing.T
 	// once serializes process cleanup.
 	once sync.Once
 }
@@ -182,7 +193,7 @@ type lockActor struct {
 // startLockActor creates a fresh test-binary process with its own backend client.
 func startLockActor(t *testing.T) *lockActor {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLiveLockActor$")
 	command.Env = append(os.Environ(), "HC_LOCK_ACTOR=1")
 	stderr, err := os.CreateTemp(t.TempDir(), "actor-stderr-")
@@ -210,14 +221,43 @@ func startLockActor(t *testing.T) *lockActor {
 		cancel()
 		t.Fatal(err)
 	}
-	actor := &lockActor{command: command, cancel: cancel, input: input, output: json.NewDecoder(output)}
-	t.Cleanup(actor.stop)
+	actor := &lockActor{command: command, cancel: cancel, input: input, output: json.NewDecoder(output), stdout: output, stderr: stderr.Name(), test: t}
+	t.Cleanup(func() {
+		if err := actor.finish(); err != nil {
+			t.Error(err)
+		}
+	})
 	return actor
 }
 
 // stop terminates and reaps the child, including crash-recovery actors.
 func (a *lockActor) stop() {
-	a.once.Do(func() { a.cancel(); _ = a.input.Close(); _ = a.command.Wait() })
+	a.once.Do(func() {
+		a.cancel()
+		_ = a.input.Close()
+		_ = a.command.Wait()
+		diagnostics, _ := os.ReadFile(a.stderr)
+		if bytes.Contains(diagnostics, []byte("WARNING: DATA RACE")) {
+			a.test.Errorf("crash actor race: %s", diagnostics)
+		}
+	})
+}
+
+// finish closes input, waits for bounded graceful exit, and surfaces child errors.
+// A prior explicit crash or finish already owns cleanup and returns nil here.
+func (a *lockActor) finish() error {
+	var result error
+	a.once.Do(func() {
+		_ = a.input.Close()
+		tail, _ := io.ReadAll(io.LimitReader(io.MultiReader(a.output.Buffered(), a.stdout), 1<<20))
+		err := a.command.Wait()
+		a.cancel()
+		diagnostics, _ := os.ReadFile(a.stderr)
+		if err != nil || bytes.Contains(diagnostics, []byte("WARNING: DATA RACE")) {
+			result = fmt.Errorf("lock actor failed: %v; output: %s; stderr: %s", err, tail, diagnostics)
+		}
+	})
+	return result
 }
 
 // ask exchanges one operation with the actor. Process timeout bounds pipe waits.
@@ -432,5 +472,14 @@ func cleanupProcessLocks(t *testing.T, c *Cache) {
 	_, err := c.db.ExecContext(ctx, c.dialect.Bind(`DELETE FROM hypercube_cache_locks WHERE storage_scope=?`), c.storageScope)
 	if err != nil {
 		t.Error(err)
+	}
+}
+
+// TestLockActorFailure reports child test errors instead of silently killing them.
+func TestLockActorFailure(t *testing.T) {
+	t.Setenv("HC_LOCK_FAIL_ACTOR", "1")
+	actor := startLockActor(t)
+	if err := actor.finish(); err == nil {
+		t.Fatal("child failure was discarded")
 	}
 }

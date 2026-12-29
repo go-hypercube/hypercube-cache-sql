@@ -6,7 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/cache"
@@ -15,8 +15,8 @@ import (
 
 // sqlLock serializes operations for a committed acquisition.
 type sqlLock struct {
-	// mu prevents renewal after confirmed release.
-	mu sync.Mutex
+	// gate serializes I/O while allowing waiters to cancel.
+	gate chan struct{}
 	// store retains the caller-owned DB and storage scope.
 	store *Cache
 	// key is the hashed logical lock name.
@@ -24,7 +24,7 @@ type sqlLock struct {
 	// owner is unique for every acquisition.
 	owner string
 	// released records confirmed cleanup.
-	released bool
+	released atomic.Bool
 }
 
 // Lock obtains the row's write lock before reading database time and granting
@@ -39,7 +39,7 @@ func (c *Cache) Lock(ctx context.Context, key string, ttl time.Duration) (cache.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	l := &sqlLock{store: c, key: hashKey(key), owner: rand.Text()}
+	l := &sqlLock{gate: make(chan struct{}, 1), store: c, key: hashKey(key), owner: rand.Text()}
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("sql cache: begin lock: %w", err)
@@ -99,9 +99,14 @@ func (l *sqlLock) Renew(ctx context.Context, ttl time.Duration) error {
 	if ttl < time.Millisecond {
 		return cache.ErrInvalidLockTTL
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.released {
+	if l.released.Load() {
+		return cache.ErrLockLost
+	}
+	if err := l.enter(ctx); err != nil {
+		return err
+	}
+	defer func() { <-l.gate }()
+	if l.released.Load() {
 		return cache.ErrLockLost
 	}
 	return l.mutate(ctx, ttl, false)
@@ -110,15 +115,20 @@ func (l *sqlLock) Renew(ctx context.Context, ttl time.Duration) error {
 // Release clears only this live acquisition and remembers confirmed success.
 // The row is retained to preserve identity and serialize concurrent reacquisition.
 func (l *sqlLock) Release(ctx context.Context) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.released {
+	if l.released.Load() {
+		return nil
+	}
+	if err := l.enter(ctx); err != nil {
+		return err
+	}
+	defer func() { <-l.gate }()
+	if l.released.Load() {
 		return nil
 	}
 	if err := l.mutate(ctx, 0, true); err != nil {
 		return err
 	}
-	l.released = true
+	l.released.Store(true)
 	return nil
 }
 
@@ -176,4 +186,18 @@ func lockMigration(d database.Dialect) string {
  expires_at_us BIGINT NOT NULL,
  UNIQUE(storage_scope,lock_key)
  )%s`, generatedPrimaryKey(d), columnType, columnType, suffix)
+}
+
+// enter obtains exclusive handle access without outwaiting caller cancellation.
+func (l *sqlLock) enter(ctx context.Context) error {
+	select {
+	case l.gate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-l.gate
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
