@@ -3,7 +3,7 @@ module github.com/go-hypercube/hypercube-cache-sql
 go 1.27.3
 
 require (
-	github.com/go-hypercube/go-hypercube v0.0.0-20261228173220-8a71b5dd09fa
+	github.com/go-hypercube/go-hypercube v0.0.0-20261229190734-0a6413ff4ac6
 	github.com/go-sql-driver/mysql v1.9.3
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/mattn/go-sqlite3 v1.14.52
