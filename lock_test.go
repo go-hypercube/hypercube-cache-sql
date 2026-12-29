@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -212,8 +213,9 @@ func TestLiveLockAcquisitionWait(t *testing.T) {
 				err    error
 			}
 			done := make(chan result, 1)
-			go func() { l, err := peer.Lock(ctx, "key", 100*time.Millisecond); done <- result{l, err} }()
-			defer func() { cancel(); _ = tx.Rollback() }()
+			var wg sync.WaitGroup
+			wg.Go(func() { l, err := peer.Lock(ctx, "key", 100*time.Millisecond); done <- result{l, err} })
+			defer func() { cancel(); _ = tx.Rollback(); wg.Wait() }()
 			observed := false
 			ticker := time.NewTicker(time.Millisecond)
 			defer ticker.Stop()

@@ -35,3 +35,19 @@ Before pushing cross-repository API changes, run make ci-check. A local make tes
 against development siblings alone does not validate the combination CI builds.
 When a dependency API changed, update related workflow pins together and rerun.
 Floating refs may change after a check; pin reviewed commits for reproducibility.
+
+Atomic lock coverage includes `TestCacheLocks` conformance and
+`TestLiveLockProcesses` / `TestLiveScheduledCacheLock` independent-process tests.
+List live tests with `go test -list 'TestLive.*Lock' ./...`. Set the workflow's
+service variables before running: a missing variable skips a live suite, while a
+configured unreachable service fails it. Each test owns its keys/scope and child
+process cleanup. Child clients coordinate by pipes; expiry polling is bounded.
+Scheduler tests verify overlap exclusion, cooperative local-TTL cancellation and
+ownership loss detected on release. They do not assert forcible code termination
+or once-per-occurrence delivery. Queue visibility leases remain separate.
+
+SQL lock conformance and blocked acquisition timing run on PostgreSQL and MySQL.
+Both dialects also run the process ownership and scheduler suites. SQLite runs
+regular conformance, renewal, generated identity and scope tests against
+independent file-backed pools; it is not used for process scheduler coverage.
+Migrate adds the ownership table without resetting or erasing existing values.
