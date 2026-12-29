@@ -35,6 +35,7 @@ func newCache(t *testing.T, db *sql.DB, options ...Option) *Cache {
 	c, err := New(db, database.SQLite, options...)
 	must(t, err)
 	must(t, c.Migrate(t.Context()))
+	assertNumericPrimaryKeys(t, db, database.SQLite, "hypercube_cache_entries")
 	return c
 }
 
